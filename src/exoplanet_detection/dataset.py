@@ -9,7 +9,7 @@ from scipy.spatial import cKDTree
 
 from .catalogs import COLUMNS, load_catalogs, load_index
 from .clean import Rejected
-from .data import DATA, download, load
+from .data import DATA, ROOT, download, load
 from .search import search
 
 LABELS = ["planet", "eb", "blend", "other"]
@@ -18,9 +18,16 @@ MIX = {
     "planet": {"confirmed": 1.0},
     "blend": {"nearby_binary": 1.0},
     "eb": {"planet_like_binary": 0.25, "detached": 0.4, "semi_detached": 0.2, "contact": 0.15},
-    "other": {"spotted": 0.3, "pulsating": 0.25, "quiet": 0.3, "artefact": 0.15},
+    "other": {"spotted": 0.3, "pulsating": 0.25, "uncatalogued": 0.35, "artefact": 0.1},
 }
 SEED = 20261218
+
+
+def stable_random(*parts):
+    value = np.full(len(np.atleast_1d(parts[0])), SEED, dtype=np.uint64)
+    for part in parts:
+        value = pd.util.hash_array(value ^ np.atleast_1d(part).astype(np.uint64))
+    return value / 2.0**64
 
 
 def find_conflicts(rows):
@@ -46,7 +53,8 @@ def group_neighbours(rows, degrees=0.1):
     links = np.c_[star[left[close]], star[right[close]]]
     size = star.max() + 1
     graph = coo_matrix((np.ones(len(links)), (links[:, 0], links[:, 1])), shape=(size, size))
-    return connected_components(graph, directed=False)[1][star]
+    group = pd.Series(connected_components(graph, directed=False)[1][star])
+    return rows["tic"].reset_index(drop=True).groupby(group).transform("min").to_numpy()
 
 
 def brightness_quota(stars, count):
@@ -55,51 +63,45 @@ def brightness_quota(stars, count):
     return np.floor(count * share / share.sum()).astype(int)
 
 
-def pick_stars(rows, count, rng):
+def pick_stars(rows, count):
     stars = rows.drop_duplicates("tic").copy()
     stars["bin"] = pd.cut(stars["tmag"], BINS, labels=False)
     stars = stars.dropna(subset=["bin"])
+    stars["order"] = stable_random(stars["tic"].to_numpy())
+    stars = stars.sort_values("order")
     quota = brightness_quota(stars, count)
-    chosen = []
+    chosen = set()
     for label in LABELS:
         for kind, part in MIX[label].items():
             pool = stars[stars["label"].eq(label) & stars["kind"].eq(kind)]
             for level, wanted in quota.items():
-                inside = pool[pool["bin"].eq(level)]
-                take = min(len(inside), int(round(wanted * part)))
-                chosen += list(rng.permutation(inside["tic"].to_numpy())[:take])
-    return set(chosen)
+                chosen |= set(pool.loc[pool["bin"].eq(level), "tic"].head(int(round(wanted * part))))
+    return chosen
 
 
-def assign_splits(rows, rng, shares=(0.7, 0.15, 0.15)):
-    groups = rows.groupby("group")["label"].agg(lambda x: "+".join(sorted(set(x))))
-    split = {}
-    for _, names in groups.groupby(groups):
-        order = rng.permutation(names.index.to_numpy())
-        cuts = np.round(np.cumsum(shares)[:2] * len(order)).astype(int)
-        for name, part in zip(["train", "validation", "test"], np.split(order, cuts)):
-            split.update(dict.fromkeys(part, name))
-    return rows["group"].map(split)
+def assign_splits(group, shares=(0.7, 0.85)):
+    position = stable_random(np.asarray(group), np.ones(len(group)))
+    return np.select([position < shares[0], position < shares[1]], ["train", "validation"], "test")
 
 
-def quiet_stars(index, taken, count, rng):
+def uncatalogued_stars(index, taken, count):
     from astroquery.mast import Catalogs
 
     free = np.setdiff1d(index["tic"].unique(), np.fromiter(taken, int))
-    names = rng.choice(free, min(count, len(free)), replace=False)
+    names = free[np.argsort(stable_random(free))][:count]
     parts = [Catalogs.query_criteria(catalog="TIC", ID=[int(t) for t in part]).to_pandas()
              for part in np.array_split(names, max(count // 250, 1))]
     tic = pd.concat(parts)
     tic = tic[tic["objType"].eq("STAR") & tic["Tmag"].notna()]
     out = pd.DataFrame({"tic": tic["ID"].astype(int), "tmag": tic["Tmag"], "ra": tic["ra"], "dec": tic["dec"]})
-    out["label"], out["kind"], out["source"], out["note"] = "other", "quiet", "no_catalogue", ""
+    out["label"], out["kind"], out["source"], out["note"] = "other", "uncatalogued", "no_catalogue", ""
     out["period"] = out["epoch"] = np.nan
     return out[COLUMNS]
 
 
 def build(count=200, folder=DATA):
-    rng = np.random.default_rng(SEED)
     index = load_index()
+    excluded = set(pd.read_csv(ROOT / "labels" / "excluded.csv")["tic"])
     toi, ebs, variables, every_variable = load_catalogs()
     flagged = set(toi["tic"]) | set(ebs["tic"])
     variables = variables[~variables["tic"].isin(flagged)]
@@ -110,14 +112,16 @@ def build(count=200, folder=DATA):
     hidden = set(rows.loc[rows["label"].isin(["candidate", "unused"]), "tic"])
     periodic = rows["kind"].isin(["spotted", "pulsating"]) | rows["period"].between(0.4, 13)
     pool = rows[rows["label"].isin(LABELS) & ~rows["tic"].isin(conflicts | hidden) & periodic]
-    quiet = quiet_stars(index, flagged | every_variable, 1500, rng)
-    pool = pd.concat([pool, quiet], ignore_index=True).drop_duplicates(["tic", "period"])
-    pool = pool[pool["tic"].isin(index["tic"])].reset_index(drop=True)
+    extra = uncatalogued_stars(index, flagged | every_variable, 1500)
+    pool = pd.concat([pool, extra], ignore_index=True).drop_duplicates(["tic", "period"])
+    pool = pool[pool["tic"].isin(index["tic"]) & ~pool["tic"].isin(excluded)].reset_index(drop=True)
     pool["group"] = group_neighbours(pool)
-    chosen = pool[pool["tic"].isin(pick_stars(pool, count, rng))].copy()
-    files = index[index["tic"].isin(chosen["tic"])].sample(frac=1, random_state=SEED).drop_duplicates("tic")
+    chosen = pool[pool["tic"].isin(pick_stars(pool, count))].copy()
+    files = index[index["tic"].isin(chosen["tic"])]
+    files = files.assign(order=stable_random(files["tic"], files["sector"])).sort_values("order")
+    files = files.drop_duplicates("tic").drop(columns="order")
     manifest = chosen.merge(files, on="tic")
-    manifest["split"] = assign_splits(manifest, rng)
+    manifest["split"] = assign_splits(manifest["group"])
     manifest = manifest.sort_values(["label", "kind", "tic"]).reset_index(drop=True)
     manifest.to_csv(folder / "manifest.csv", index=False)
     summary = {"sectors": sorted(int(s) for s in index["sector"].unique()), "conflicting_stars": len(conflicts),

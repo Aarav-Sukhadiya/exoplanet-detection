@@ -8,6 +8,11 @@ from .data import DATA, NAME
 
 BTJD_ZERO = 2457000.0
 BKJD_ZERO = 2454833.0
+ARTEFACT = (r"instrument|scattered light|momentum dump|systematic|column effect|asteroid|not recovered|not found|not seen"
+            r"|unable to be recovered|not been recovered|not identified|(?:no|lack of)[^;]*detection|low s/?nr?\b|low mes"
+            r"|variability|likely sv|as sv|fa/sv|pulsation|rotator")
+REAL_SIGNAL = (r"phantom|same signal|same tess pixel|in pixel|match to|planet|\bneb\b|\beb\b|neighbo|nearby|may be on|could be on"
+               r"|could also be around|combination of|candidate")
 COLUMNS = ["tic", "label", "kind", "source", "period", "epoch", "tmag", "ra", "dec", "note"]
 
 
@@ -51,11 +56,13 @@ def label_toi(toi):
     hedge = note.str.contains(r"(?:possibl|potential|likely|probabl|suspect|maybe|could be|may be|\?)[^;]*\b(?:NEB|BEB|EB)\b", case=False)
     nearby = note.str.contains(r"\b(?:NEB|BEB)\b")
     binary = note.str.contains(r"\bFP/(?:EB|SEB\d?|SB\d?)\b|retired as (?:EB|SB\d?)\b")
+    artefact = note.str.contains(ARTEFACT, case=False) & ~note.str.contains(REAL_SIGNAL, case=False)
     out["label"], out["kind"] = "unused", "unclear_false_positive"
     rules = [
         (verdict.isin(["CP", "KP"]), "planet", "confirmed"),
         (verdict.isin(["PC", "APC"]) | verdict.isna(), "candidate", "candidate"),
-        (verdict.eq("FA"), "other", "artefact"),
+        (verdict.eq("FA"), "unused", "unclear_false_alarm"),
+        (verdict.eq("FA") & artefact, "other", "artefact"),
         (verdict.eq("FP") & nearby & ~binary & ~hedge, "blend", "nearby_binary"),
         (verdict.eq("FP") & binary & ~nearby & ~hedge, "eb", "planet_like_binary"),
     ]

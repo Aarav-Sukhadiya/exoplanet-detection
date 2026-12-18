@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 
 from exoplanet_detection.catalogs import label_toi, read_vizier, to_btjd
-from exoplanet_detection.dataset import assign_splits, find_conflicts, group_neighbours, match_period
+from exoplanet_detection.dataset import MIX, assign_splits, find_conflicts, group_neighbours, match_period, pick_stars
 
 
 def toi(rows):
@@ -20,11 +20,13 @@ def test_times_use_the_tess_zero_point():
 def test_toi_labels():
     got = label_toi(toi([
         (1, "CP", ""), (2, "PC", "likely NEB"), (3, "FP", "retired as TFOP FP/NEB"), (4, "FP", "V-shaped"),
-        (5, "FP", "possible NEB"), (6, "FP", "retired as TFOP FP/EB"), (7, "FA", ""), (8, "FP", "TFOP FP/SB1"),
-        (9, "FP", "probably NEB; V-shaped"),
+        (5, "FP", "possible NEB"), (6, "FP", "retired as TFOP FP/EB"), (7, "FA", "momentum dump; TFOP FA"), (8, "FP", "TFOP FP/SB1"),
+        (9, "FP", "probably NEB; V-shaped"), (10, "FA", "TFOP FA/Phantom"),
+        (11, "FA", "low SNR; same signal as TOI 4022"), (12, "FA", ""),
     ])).set_index("tic")
     assert got["label"].to_dict() == {1: "planet", 2: "candidate", 3: "blend", 4: "unused", 5: "unused",
-                                      6: "eb", 7: "other", 8: "eb", 9: "unused"}
+                                      6: "eb", 7: "other", 8: "eb", 9: "unused",
+                                      10: "unused", 11: "unused", 12: "unused"}
     assert got.loc[1, "epoch"] == 1326.5
     assert got.loc[1, "ra"] == 22.5 and got.loc[1, "dec"] == -0.5
 
@@ -42,15 +44,22 @@ def test_neighbours_with_one_signal_share_a_group():
     assert len({group[0], group[2], group[3]}) == 3
 
 
-def test_no_star_or_group_is_in_two_splits():
+def test_splits_are_whole_groups_and_never_change_when_data_grows():
+    group = pd.Series(np.repeat(np.arange(1000, 3000), 2))
+    split = pd.Series(assign_splits(group))
+    assert split.groupby(group).nunique().max() == 1
+    assert abs((split == "train").mean() - 0.7) < 0.04
+    some = group.sample(500, random_state=0)
+    assert (assign_splits(some) == split[some.index]).all()
+
+
+def test_bigger_datasets_keep_the_same_stars():
     rng = np.random.default_rng(0)
-    rows = pd.DataFrame({"tic": rng.integers(0, 300, 900), "label": rng.choice(["planet", "eb"], 900)})
-    rows["group"] = rows["tic"] // 2
-    rows["split"] = assign_splits(rows, rng)
-    assert rows["split"].notna().all()
-    assert rows.groupby("group")["split"].nunique().max() == 1
-    assert rows.groupby("tic")["split"].nunique().max() == 1
-    assert set(rows["split"]) == {"train", "validation", "test"}
+    kinds = [(label, kind) for label in MIX for kind in MIX[label]]
+    pick = rng.integers(0, len(kinds), 8000)
+    rows = pd.DataFrame({"tic": np.arange(8000), "label": [kinds[i][0] for i in pick],
+                         "kind": [kinds[i][1] for i in pick], "tmag": rng.uniform(7, 14, 8000)})
+    assert pick_stars(rows, 100) <= pick_stars(rows, 300)
 
 
 def test_period_matching():

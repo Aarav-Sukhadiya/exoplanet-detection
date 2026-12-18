@@ -7,7 +7,7 @@ import pandas as pd
 from . import dataset
 from .clean import Rejected
 from .data import DATA, ROOT, download, load
-from .plots import diagnostic
+from .plots import contact_sheet, diagnostic
 from .search import search
 
 
@@ -34,6 +34,13 @@ def dataset_step(args):
     if args.step == "download":
         print(json.dumps(dataset.fetch(manifest), indent=2))
         return
+    if args.step == "sheets":
+        checked = manifest.drop_duplicates("file").merge(pd.read_csv(DATA / "check.csv", keep_default_na=False)[["file", "match"]], on="file")
+        (ROOT / "outputs").mkdir(exist_ok=True)
+        for label, rows in checked.groupby("label"):
+            rows = rows.sample(min(30, len(rows)), random_state=1).sort_values("kind")
+            contact_sheet(rows, lambda name: load(DATA / "raw" / name), ROOT / "outputs" / f"sheet_{label}.png", label)
+        return
     result = manifest.drop_duplicates("file").merge(dataset.check(manifest), on="file", suffixes=("", "_found"))
     print(result.groupby(["label", "kind"])[["state", "match"]].value_counts().unstack(fill_value=0))
 
@@ -45,7 +52,7 @@ def main():
     run.add_argument("name", help="FITS path or MAST file name")
     run.add_argument("--threads", type=int, default=4)
     data = commands.add_parser("dataset", help="build, download or check the labelled dataset")
-    data.add_argument("step", choices=["build", "download", "check"])
+    data.add_argument("step", choices=["build", "download", "check", "sheets"])
     data.add_argument("--stars", type=int, default=200, help="stars per class")
     args = parser.parse_args()
     if args.command == "dataset":
