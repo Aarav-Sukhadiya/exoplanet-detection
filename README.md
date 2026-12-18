@@ -14,9 +14,12 @@ uv run pytest
 ```bash
 uv run exodet search <file>      # find dips, save a plot in outputs/
 uv run exodet classify <file>    # find dips and label them (needs trained models)
+uv run exodet fit <file>         # also measure planet candidates: size, period, duration, temperature
 ```
 
 `<file>` is a FITS path or a MAST file name such as `tess2019058134432-s0009-0000000036734222-0139-s_lc.fits`. Each star ends as `signal`, `no significant signal` or `failed` with a reason.
+
+The trained models and the light curves are not in this repo.
 
 ## Rebuild everything
 
@@ -54,6 +57,6 @@ uv run exodet train
 - [x] Milestone 4: cleaning and search
 - [x] Milestone 5: features and XGBoost baseline
 - [x] Milestone 6: network and combined model
-- [ ] Milestone 7: planet parameters with uncertainties
+- [ ] Milestone 7: planet parameters with uncertainties (works; 1 sigma error bars are still slightly too small)
 - [ ] Milestone 8: full sector
 - [ ] Milestone 9: dashboard, report and the one-time test score
