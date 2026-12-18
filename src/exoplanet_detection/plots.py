@@ -73,3 +73,21 @@ def contact_sheet(rows, load, path, title, columns=6):
     fig.suptitle(title)
     fig.savefig(path, dpi=90)
     plt.close(fig)
+
+
+def fitted(problem, best, path, title):
+    from .fit import model
+
+    data, period, t0 = problem.data, best[1], best[0]
+    phase = phase_days(data["time"], period, t0) * 24
+    misses = 1e6 * (data["flux"] - model(best, data["time"]))
+    curve = np.linspace(phase.min(), phase.max(), 600)
+    fig, (top, bottom) = plt.subplots(2, 1, figsize=(8, 6), sharex=True, height_ratios=[3, 1], constrained_layout=True)
+    top.plot(phase, data["flux"], ".", ms=2, color="0.6")
+    top.plot(curve, model(best, t0 + curve / 24), color="C3")
+    bottom.plot(phase, misses, ".", ms=2, color="0.6")
+    bottom.axhline(0, color="C3")
+    top.set(title=title, ylabel="flux")
+    bottom.set(xlabel="hours from mid-transit", ylabel="misfit (ppm)")
+    fig.savefig(path, dpi=110)
+    plt.close(fig)

@@ -82,6 +82,37 @@ def classify_step(args):
     print(json.dumps(Classifier().star(curve), indent=2))
 
 
+def fit_step(args):
+    from dataclasses import fields
+
+    from .classify import Classifier
+    from .fit import fit
+    from .plots import fitted
+    from .search import Signal
+    from .stellar import look_up, star_facts
+
+    path = Path(args.name)
+    curve = load(path if path.exists() else download(args.name))
+    result = Classifier().star(curve)
+    signals = [Signal(**{f.name: s[f.name] for f in fields(Signal)}) for s in result["signals"]]
+    star = star_facts(curve.meta, look_up([curve.tic]).get(curve.tic))
+    (ROOT / "outputs").mkdir(exist_ok=True)
+    for k, s in enumerate(result["signals"]):
+        if s["best_guess"] != "planet" and not args.all:
+            continue
+        s["fit"], drawing = fit(curve, signals, k, star, full=not args.quick)
+        if drawing:
+            s["plot"] = str(ROOT / "outputs" / f"{curve.tic}_s{curve.sector}_fit{k + 1}.png")
+            fitted(*drawing, s["plot"], f"TIC {curve.tic} signal {k + 1}: {s['label']}, P={s['period']:.4f} d")
+    print(json.dumps(result | {"star": star}, indent=2))
+
+
+def fitcheck_step(args):
+    from . import fitcheck
+
+    fitcheck.run(args.fakes)
+
+
 def main():
     parser = argparse.ArgumentParser(prog="exodet")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -102,6 +133,14 @@ def main():
     one = commands.add_parser("classify", help="search one star and label every signal")
     one.add_argument("name", help="FITS path or MAST file name")
     one.set_defaults(step_of=classify_step)
+    size = commands.add_parser("fit", help="label one star and measure its planet candidates")
+    size.add_argument("name", help="FITS path or MAST file name")
+    size.add_argument("--quick", action="store_true", help="best values only, no uncertainties")
+    size.add_argument("--all", action="store_true", help="fit every signal, not only planet candidates")
+    size.set_defaults(step_of=fit_step)
+    test = commands.add_parser("fitcheck", help="check fitted values against fake and known planets")
+    test.add_argument("--fakes", type=int, default=112)
+    test.set_defaults(step_of=fitcheck_step)
     args = parser.parse_args()
     if hasattr(args, "step_of"):
         return args.step_of(args)

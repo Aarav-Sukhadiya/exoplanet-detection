@@ -20,9 +20,9 @@ def density(meta):
     return radius, 10 ** (logg - 4.438) / radius
 
 
-def planet_model(time, period, t0, ratio, scaled, impact):
+def planet_model(time, period, t0, ratio, scaled, impact, dark=(0.35, 0.25)):
     tilt = np.degrees(np.arccos(min(impact / scaled, 1)))
-    return light_curve(time, t0, period, ratio, scaled, tilt, 0.0, 90.0, [0.35, 0.25], "quadratic")
+    return light_curve(time, t0, period, ratio, scaled, tilt, 0.0, 90.0, list(dark), "quadratic")
 
 
 def fake_planet(curve, rng):
