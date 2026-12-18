@@ -20,6 +20,11 @@ def test_fake_planet_is_found_at_its_period():
     assert any(abs(s.period / period - 1) < 0.01 or abs(s.period / period - 2) < 0.02 or abs(s.period / period - 0.5) < 0.005 for s in found)
 
 
+def test_no_fake_planet_around_a_giant_star():
+    host, _ = make(depth=0.0, radius=60.0, logg=1.2)
+    assert fake_planet(host, np.random.default_rng(0))[0] is None
+
+
 def test_fake_blend_is_shallow_and_moves_the_centroid():
     host, _ = make(depth=0.0)
     donor, signal = make(depth=0.3, ingress=1.0, secondary=0.1)

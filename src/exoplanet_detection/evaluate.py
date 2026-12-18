@@ -12,6 +12,7 @@ def calibration_error(truth, chance, bins=10):
 
 
 def scores(truth, chance):
+    chance = chance.astype(float) / chance.sum(1, keepdims=True, dtype=float)
     guess = chance.argmax(1)
     known = list(range(len(LABELS)))
     precision, recall, f1, count = precision_recall_fscore_support(truth, guess, labels=known, zero_division=0)

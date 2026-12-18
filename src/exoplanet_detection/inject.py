@@ -28,7 +28,7 @@ def planet_model(time, period, t0, ratio, scaled, impact):
 def fake_planet(curve, rng):
     radius, rho = density(curve.meta)
     noise = mad(np.diff(curve.flux / np.median(curve.flux))) / np.sqrt(2)
-    while True:
+    for _ in range(300):
         period = 10 ** rng.uniform(np.log10(0.6), np.log10(13))
         scaled = 4.2 * (period * np.sqrt(rho)) ** (2 / 3)
         ratio = 10 ** rng.uniform(0, np.log10(18)) / EARTHS_PER_SUN / radius
@@ -37,6 +37,8 @@ def fake_planet(curve, rng):
         points = hours * 30 * 25 / period
         if scaled > 1.5 and ratio < 0.25 and 8 < ratio**2 / noise * np.sqrt(points) < 400:
             break
+    else:
+        return None, np.nan
     model = planet_model(curve.time, period, curve.time[0] + rng.uniform(0, period), ratio, scaled, impact)
     return replace(curve, flux=curve.flux * model), period
 
@@ -95,7 +97,7 @@ def one(job):
         return None
 
 
-def run(stars, examples, counts, folder=DATA, workers=10):
+def run(stars, examples, counts, folder=DATA, workers=14):
     quiet = stars[stars["split"].eq("train") & stars["kind"].eq("uncatalogued") & stars["state"].eq("none")]
     donors = examples[examples["split"].eq("train") & examples["kind"].isin(["detached", "semi_detached"]) & examples["depth"].gt(0.02)]
     rng = np.random.default_rng(7)
@@ -110,7 +112,11 @@ def run(stars, examples, counts, folder=DATA, workers=10):
             groups[f"{host['file']}#{seed}"] = {"label": label, "kind": "injected", "tic": host["tic"], "tmag": host["tmag"], "split": "train",
                                               "group": host["group"], "donor_group": -1 if label == "planet" else donor["group"]}
     with ProcessPoolExecutor(workers) as pool:
-        done = [r for r in pool.map(one, jobs, chunksize=8) if r]
+        done = []
+        for count, result in enumerate(pool.map(one, jobs, chunksize=4), 1):
+            done += [result] if result else []
+            if count % 200 == 0:
+                print(f"{count}/{len(jobs)} tried, {len(done)} injected", flush=True)
     pd.DataFrame([r[0] for r in done]).to_csv(folder / "injected_truth.csv", index=False)
     kept = [r for r in done if r[1]]
     rows = pd.DataFrame([r[1] | groups[r[1]["file"]] for r in kept])

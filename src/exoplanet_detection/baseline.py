@@ -50,7 +50,7 @@ def cross_validate(examples, names, settings, parts):
     for fit, held in parts:
         train, rest = examples.iloc[fit], examples.iloc[held]
         check = matrix(rest, names, weights(rest))
-        model = xgb.train(FIXED | settings, matrix(train, names, weights(train)), 1500, [(check, "held")],
+        model = xgb.train(FIXED | settings, matrix(train, names, weights(train)), 1500, evals=[(check, "held")],
                           early_stopping_rounds=60, verbose_eval=False)
         chance[held] = model.predict(check, iteration_range=(0, model.best_iteration + 1))
         rounds.append(model.best_iteration + 1)
