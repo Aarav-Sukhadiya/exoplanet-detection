@@ -42,6 +42,25 @@ def test_two_planets():
     assert any(abs(p / 7.9 - 1) < 3e-3 for p in periods)
 
 
+def glitch(curve, start=8.0, length=0.3, depth=0.01):
+    curve.flux[(curve.time > start) & (curve.time < start + length)] *= 1 - depth
+    return curve
+
+
+def test_one_dip_is_not_a_period():
+    assert search(glitch(make()))[0] == []
+
+
+def test_one_dip_does_not_hide_a_planet():
+    found, _ = search(glitch(make([(3.3, 1.1, 0.12, 1500e-6)])))
+    assert len(found) == 1 and abs(found[0].period / 3.3 - 1) < 2e-3
+
+
+def test_two_transits_are_enough():
+    found, _ = search(make([(11.5, 3.0, 0.2, 3000e-6)]))
+    assert abs(found[0].period / 11.5 - 1) < 3e-3
+
+
 def test_trend_is_unbiased_at_gaps():
     curve = make(noise=50e-6, spots=0.01)
     time, flux, _ = normalise(curve)

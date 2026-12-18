@@ -1,4 +1,4 @@
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 import numpy as np
 from transitleastsquares import transitleastsquares
@@ -8,6 +8,8 @@ from .clean import bin_time, clip_up, detrend, mad, normalise, transit_mask
 MIN_SDE = 7.0
 MIN_SNR = 7.0
 MIN_FIRST_SNR = 5.0
+MAX_GLITCHES = 4
+ONCE = 1e6
 
 
 @dataclass
@@ -54,6 +56,21 @@ def count_transits(time, period, t0, duration):
     epochs, points = np.unique(np.round((time[inside] - t0) / period), return_counts=True)
     expected = duration / np.median(np.diff(time))
     return int((points > 0.5 * expected).sum())
+
+
+def dip_times(time, flat, period, t0, duration, share=0.25):
+    phase = phase_days(time, period, t0)
+    epoch = np.round((time - t0) / period)
+    near = np.abs(phase) < 2.5 * duration
+    needed = 0.25 * duration / np.median(np.diff(time))
+    depths = {}
+    for k in np.unique(epoch[near]):
+        at = near & (epoch == k)
+        inside, beside = np.abs(phase[at]) < 0.4 * duration, np.abs(phase[at]) > 0.75 * duration
+        if inside.sum() >= needed and beside.sum() >= needed:
+            depths[t0 + k * period] = np.median(flat[at][beside]) - np.median(flat[at][inside])
+    deepest = max(depths.values(), default=0)
+    return sorted((t for t, d in depths.items() if d > share * deepest > 0), key=lambda t: -depths[t])
 
 
 def fix_alias(time, flat, period, t0, duration, noise):
@@ -109,16 +126,25 @@ def find_one(time, flux, known, threads, window):
     flags = [alias] if alias else []
     if transits < 3:
         flags.append("few_transits")
+    times = dip_times(time, flat, period, t0, duration)
+    if len(times) < 2:
+        flags.append("single_dip")
+        t0 = times[0] if times else t0
     return Signal(period, t0, duration, float(depth), float(depth / error), float(result.SDE), transits, flags)
 
 
 def search(curve, limit=3, threads=4, window=1.0):
     time, flux, _ = normalise(curve)
-    found, best = [], None
-    while len(found) < limit:
-        signal = find_one(time, flux, found, threads, window)
+    found, glitches, best = [], [], None
+    while len(found) < limit and len(glitches) <= MAX_GLITCHES:
+        signal = find_one(time, flux, found + glitches, threads, window)
+        if signal is None:
+            break
+        if "single_dip" in signal.flags:
+            glitches.append(replace(signal, period=ONCE))
+            continue
         best = best or signal
-        if signal is None or signal.sde < MIN_SDE or not signal.snr >= MIN_SNR:
+        if signal.sde < MIN_SDE or not signal.snr >= MIN_SNR:
             break
         if any(related(signal.period, s.period) for s in found):
             signal.flags.append("related_to_earlier")
