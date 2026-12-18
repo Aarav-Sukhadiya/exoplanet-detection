@@ -80,7 +80,7 @@ def fitted(problem, best, path, title):
 
     data, period, t0 = problem.data, best[1], best[0]
     phase = phase_days(data["time"], period, t0) * 24
-    misses = 1e6 * (data["flux"] - model(best, data["time"]))
+    misses = 1e6 * (data["flux"] - model(best, data["time"], data["width"]))
     curve = np.linspace(phase.min(), phase.max(), 600)
     fig, (top, bottom) = plt.subplots(2, 1, figsize=(8, 6), sharex=True, height_ratios=[3, 1], constrained_layout=True)
     top.plot(phase, data["flux"], ".", ms=2, color="0.6")

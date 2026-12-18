@@ -1,29 +1,29 @@
-import emcee
 import numpy as np
 from scipy.optimize import least_squares
 from transitleastsquares.transit_model import light_curve
 
 from .clean import clip_up, mad, transit_mask
 from .features import EARTHS_PER_SUN, flatten_around
+from .search import noise_per_dip
 from .stellar import limb_darkening
 
 NAMES = ["t0", "period", "log_ratio", "impact", "log_rho", "u1", "u2", "level"]
 SUNS_PER_AU = 215.03
 TOO_BIG = 22.0
-WALKERS = 32
 
 
 def windows(curve, signals, number):
     s = signals[number]
-    time, _, flat, _ = flatten_around(curve, signals)
+    time, _, flat, dips = flatten_around(curve, signals)
     others = np.zeros(len(time), bool)
     for k, other in enumerate(signals):
         if k != number and abs(other.period / s.period - 1) > 0.005:
             others |= transit_mask(time, other.period, other.t0, other.duration)
     keep = clip_up(flat) & np.isfinite(flat) & ~others
+    quiet = flat[keep & ~dips], time[keep & ~dips]
     time, flat = time[keep], flat[keep]
     reach = min(3 * s.duration, 0.45 * s.period)
-    size = max(s.duration / 25, 2.1 / 1440)
+    size = max(s.duration / 15, 2.1 / 1440)
     epoch = np.round((time - s.t0) / s.period).astype(int)
     parts = []
     for k in np.unique(epoch):
@@ -44,18 +44,20 @@ def windows(curve, signals, number):
         return None
     time, flux, count, outside = (np.concatenate([p[i] for p in parts]) for i in range(4))
     white = mad((flux[outside] - 1) * np.sqrt(count[outside]))
-    chunk = max(int(s.duration / size), 2)
-    quiet = flux[outside][: outside.sum() // chunk * chunk].reshape(-1, chunk)
-    expected = white * np.sqrt((1 / count[outside][: quiet.size].reshape(-1, chunk)).sum(1)) / chunk
-    slow = max(1.0, float(np.sqrt(np.mean(((quiet.mean(1) - 1) / expected) ** 2)))) if len(quiet) >= 4 else 1.0
-    return {"time": time, "flux": flux, "error": white / np.sqrt(count) * slow, "red_noise": slow, "transits": len(parts)}
+    slow = 1.0
+    if len(quiet[0]) > 2000:
+        points = max(int(round(s.duration / np.median(np.diff(quiet[1])))), 1)
+        slow = max(1.0, noise_per_dip(*quiet, s.duration) * np.sqrt(points) / mad(quiet[0]))
+    return {"time": time, "flux": flux, "error": white / np.sqrt(count) * slow, "red_noise": float(slow), "width": size, "transits": len(parts)}
 
 
 def axis_ratio(period, rho):
     return 4.2069 * (rho * period**2) ** (1 / 3)
 
 
-def model(x, time):
+def model(x, time, width=0):
+    if width:
+        return np.mean([model(x, time + width * k / 3) for k in (-1, 0, 1)], axis=0)
     t0, period, log_ratio, impact, log_rho, u1, u2, level = x
     scaled = axis_ratio(period, np.exp(log_rho))
     tilt = np.degrees(np.arccos(min(impact / scaled, 1)))
@@ -78,7 +80,7 @@ class Problem:
 
     def misses(self, x):
         d = self.data
-        return np.r_[(model(x, d["time"]) - d["flux"]) / d["error"], self.pulls(x)]
+        return np.r_[(model(x, d["time"], d["width"]) - d["flux"]) / d["error"], self.pulls(x)]
 
     def chance(self, x):
         if np.any(x < self.low) or np.any(x > self.high) or x[3] > 1 + np.exp(x[2]) or x[5] + x[6] > 1:
@@ -97,29 +99,6 @@ class Problem:
             tries.append(least_squares(self.misses, start, bounds=(self.low, self.high), x_scale=scale))
         return min(tries, key=lambda r: r.cost)
 
-    def sample(self, start, seed=0, chunk=1500, most=15000):
-        rng = np.random.default_rng(seed)
-        spread = np.array([self.duration / 100, self.period * 1e-5, 0.02, 0.05, 0.05, 0.03, 0.03, 1e-5])
-        first = []
-        while len(first) < WALKERS:
-            x = start + spread * rng.normal(size=8)
-            x[3] = abs(x[3])
-            if np.isfinite(self.chance(x)):
-                first.append(x)
-            elif rng.random() < 0.02:
-                start = np.clip(start, self.low + 2 * spread, self.high - 2 * spread)
-                spread = spread * 0.9
-        moves = [(emcee.moves.DEMove(), 0.8), (emcee.moves.DESnookerMove(), 0.2)]
-        sampler = emcee.EnsembleSampler(WALKERS, 8, self.chance, moves=moves)
-        sampler.random_state = np.random.RandomState(seed).get_state()
-        state, done = np.array(first), False
-        while sampler.iteration < most and not done:
-            state = sampler.run_mcmc(state, chunk, skip_initial_state_check=True)
-            lag = sampler.get_autocorr_time(tol=0)
-            done = bool(np.all(np.isfinite(lag)) and sampler.iteration > 50 * lag.max())
-        lag = float(np.nanmax(lag)) if np.isfinite(lag).any() else np.nan
-        return sampler.get_chain(discard=sampler.iteration // 3, flat=True, thin=10), done, lag
-
 
 def derived(x, star, rng):
     x = np.atleast_2d(x)
@@ -134,32 +113,47 @@ def derived(x, star, rng):
             "temperature": rng.normal(star["teff"], star["teff_error"], len(x)) * np.sqrt(0.5 / scaled)}
 
 
-def fit(curve, signals, number, star, full=True, seed=0):
+def prepare(curve, signals, number, star):
     data = windows(curve, signals, number)
     if data is None:
-        return {"state": "failed", "reason": "no usable transits"}, None
+        return None
     problem = Problem(data, signals[number], star)
-    best = problem.quick()
-    rng = np.random.default_rng(seed)
+    return problem, problem.quick().x
+
+
+def summary(problem, best, sampled=None, seed=0):
+    data, star, rng = problem.data, problem.star, np.random.default_rng(seed)
     out = {"state": "quick", "transits": data["transits"], "red_noise": data["red_noise"],
-           "chi2": float(np.mean(problem.misses(best.x)[:-3] ** 2)), "flags": list(star["notes"])}
-    centre = {k: float(v[0]) for k, v in derived(best.x, star | {"radius_error": 0.0, "teff_error": 0.0}, rng).items()}
+           "chi2": float(np.mean(problem.misses(best)[:-3] ** 2)), "flags": list(star["notes"])}
+    centre = {k: float(v[0]) for k, v in derived(best, star | {"radius_error": 0.0, "teff_error": 0.0}, rng).items()}
     out["values"] = {k: {"value": v} for k, v in centre.items()}
-    if full:
-        chain, done, lag = problem.sample(best.x, seed)
+    chain, done, lag = sampled or (None, False, np.nan)
+    if sampled:
         out |= {"state": "converged" if done else "not converged", "autocorrelation": lag}
-        if done:
-            chain = chain[rng.choice(len(chain), min(len(chain), 4000), replace=False)]
-            spread = derived(chain, star, rng)
-            for name, values in spread.items():
-                low, middle, high = np.percentile(values, [15.87, 50, 84.13])
-                out["values"][name] = {"value": float(middle), "minus": float(middle - low), "plus": float(high - middle)}
-            if np.mean(spread["impact"] + spread["radius_ratio"] > 1) > 0.05:
-                out["flags"].append("grazing")
-                out["values"]["planet_radius"] = {"lower_limit": float(np.percentile(spread["planet_radius"], 5))}
+    if done:
+        chain = chain[rng.choice(len(chain), min(len(chain), 4000), replace=False)]
+        spread = derived(chain, star, rng)
+        for name, values in spread.items():
+            low, middle, high = np.percentile(values, [15.87, 50, 84.13])
+            out["values"][name] = {"value": float(middle), "minus": float(middle - low), "plus": float(high - middle)}
+        if np.mean(spread["impact"] + spread["radius_ratio"] > 1) > 0.05:
+            out["flags"].append("grazing")
+            out["values"]["planet_radius"] = {"lower_limit": float(np.percentile(spread["planet_radius"], 5))}
     elif centre["impact"] + centre["radius_ratio"] > 1:
         out["flags"].append("grazing")
     size = out["values"]["planet_radius"]
     if size.get("value", size.get("lower_limit")) > TOO_BIG:
         out["flags"].append("too_big_for_a_planet")
-    return out, (problem, best.x)
+    return out
+
+
+def fit(curve, signals, number, star, full=True, seed=0):
+    ready = prepare(curve, signals, number, star)
+    if ready is None:
+        return {"state": "failed", "reason": "no usable transits"}, None
+    sampled = None
+    if full:
+        from .sampler import sample_many
+
+        sampled = sample_many([ready[0]], [ready[1]], seed)[0]
+    return summary(*ready, sampled, seed), ready

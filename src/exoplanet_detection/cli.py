@@ -110,7 +110,7 @@ def fit_step(args):
 def fitcheck_step(args):
     from . import fitcheck
 
-    fitcheck.run(args.fakes)
+    fitcheck.run(args.fakes, args.kinds)
 
 
 def main():
@@ -140,6 +140,7 @@ def main():
     size.set_defaults(step_of=fit_step)
     test = commands.add_parser("fitcheck", help="check fitted values against fake and known planets")
     test.add_argument("--fakes", type=int, default=112)
+    test.add_argument("--kinds", nargs="+", default=["fake", "white", "known"], choices=["fake", "white", "known"])
     test.set_defaults(step_of=fitcheck_step)
     args = parser.parse_args()
     if hasattr(args, "step_of"):

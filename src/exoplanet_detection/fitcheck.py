@@ -1,4 +1,4 @@
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 
 import numpy as np
@@ -7,7 +7,7 @@ import pandas as pd
 from .clean import Rejected, mad
 from .data import DATA, load
 from .dataset import match_period
-from .fit import axis_ratio, fit
+from .fit import axis_ratio, prepare, summary
 from .inject import planet_model
 from .search import search
 from .stellar import limb_darkening, look_up, star_facts
@@ -25,7 +25,8 @@ def draw(curve, star, rng):
         scaled = axis_ratio(period, star["rho"] * np.exp(rng.normal(0, star["log_rho_error"])))
         if scaled < 1.5 + ratio or u.min() < 0 or u.sum() > 1:
             continue
-        hours = 24 * period / np.pi * np.arcsin(min(np.sqrt((1 + ratio) ** 2 - impact**2) / scaled, 1))
+        sin_tilt = np.sqrt(1 - (impact / scaled) ** 2)
+        hours = 24 * period / np.pi * np.arcsin(min(np.sqrt((1 + ratio) ** 2 - impact**2) / scaled / sin_tilt, 1))
         t0 = curve.time[0] + rng.uniform(0, period)
         depth = 1 - planet_model(np.array([t0]), period, t0, ratio, scaled, impact, u)[0]
         if 10 < depth / noise * np.sqrt(hours * 30 * 25 / period) < 400:
@@ -34,29 +35,37 @@ def draw(curve, star, rng):
     return None, None
 
 
-def one(job):
+def begin(job):
     name, kind, seed, row, truth, periods = job
-    out = {"file": name, "kind": kind, "seed": seed, "state": "skipped"}
+    out, nothing = {"file": name, "kind": kind, "seed": seed, "state": "skipped"}, None
     try:
         curve = load(DATA / "raw" / name)
         star = star_facts(curve.meta, row)
-        if kind == "fake":
+        if kind == "white":
+            level, noise = np.median(curve.flux), mad(np.diff(curve.flux)) / np.sqrt(2)
+            curve = replace(curve, flux=np.random.default_rng(seed + 10000).normal(level, noise, len(curve.flux)))
+        if kind in ("fake", "white"):
             curve, truth = draw(curve, star, np.random.default_rng(seed))
             if curve is None:
-                return out
+                return out, nothing
             periods = [truth["period"]]
         found, _ = search(curve, threads=1)
         hit = next((k for k, s in enumerate(found) if match_period(s.period, periods[0]) == "exact"), None)
         if hit is None:
-            return out | {"state": "not found"}
-        result, _ = fit(curve, found, hit, star, seed=seed)
+            return out | {"state": "not found"}, nothing
+        ready = prepare(curve, found, hit, star)
     except (Rejected, OSError) as e:
-        return out | {"reason": str(e)}
-    out |= {"state": result["state"], "flags": " ".join(result["flags"]), "snr": found[hit].snr, "transits": result.get("transits"),
-            "red_noise": result.get("red_noise"), "chi2": result.get("chi2"), "star_radius": star["radius"]}
-    for name, value in result.get("values", {}).items():
+        return out | {"reason": str(e)}, nothing
+    return out | {"state": "ready", "snr": found[hit].snr, "star_radius": star["radius"]} | {f"{k}_truth": v for k, v in truth.items()}, ready
+
+
+def finish(out, ready, sampled):
+    result = summary(*ready, sampled, out["seed"])
+    out |= {"state": result["state"], "flags": " ".join(result["flags"]), "lag": sampled[2]}
+    out |= {k: result[k] for k in ("transits", "red_noise", "chi2")}
+    for name, value in result["values"].items():
         out |= {f"{name}_{k}": v for k, v in value.items()}
-    return out | {f"{k}_truth": v for k, v in truth.items()}
+    return out
 
 
 def pull(table, name):
@@ -78,28 +87,37 @@ def known_planets(manifest):
     return jobs
 
 
-def run(fakes=112, workers=14):
+def run(fakes=112, kinds=("fake", "white", "known"), workers=14, batch=24):
     manifest, stars = pd.read_csv(DATA / "manifest.csv"), pd.read_csv(DATA / "stars.csv")
     quiet = stars[stars["kind"].eq("uncatalogued") & stars["state"].eq("none") & ~stars["split"].eq("test")]
     quiet = quiet.sample(fakes, random_state=0)
-    jobs = [(r["file"], "fake", k, r["tic"], None, None) for k, (_, r) in enumerate(quiet.iterrows())] + known_planets(manifest)
+    jobs = [(r["file"], kind, k, r["tic"], None, None) for kind in ("fake", "white") for k, (_, r) in enumerate(quiet.iterrows())]
+    jobs = [j for j in jobs + known_planets(manifest) if j[1] in kinds]
     facts = look_up(sorted({int(j[3]) for j in jobs}))
     jobs = [(j[0], j[1], j[2], facts.get(int(j[3])), j[4], j[5]) for j in jobs]
-    rows = []
     with ProcessPoolExecutor(workers) as pool:
-        for done in as_completed([pool.submit(one, j) for j in jobs]):
-            rows.append(done.result())
-            if len(rows) % 20 == 0:
-                print(f"{len(rows)}/{len(jobs)} fitted", flush=True)
+        begun = list(pool.map(begin, jobs, chunksize=2))
+    rows = [out for out, ready in begun if ready is None]
+    todo = sorted((b for b in begun if b[1] is not None), key=lambda b: len(b[1][0].data["time"]))
+    print(f"{len(todo)} of {len(jobs)} ready to sample", flush=True)
+    from .sampler import sample_many
+
+    for k in range(0, len(todo), batch):
+        part = todo[k : k + batch]
+        sampled = sample_many([r[0] for _, r in part], [r[1] for _, r in part], seed=k)
+        rows += [finish(out, ready, one) for (out, ready), one in zip(part, sampled)]
+        print(f"{min(k + batch, len(todo))}/{len(todo)} sampled", flush=True)
     table = pd.DataFrame(rows).sort_values(["kind", "file"]).reset_index(drop=True)
     table.to_csv(DATA / "fitcheck.csv", index=False)
     print(table.groupby("kind")["state"].value_counts().unstack(fill_value=0))
-    good = table[table["state"].eq("converged") & table["kind"].eq("fake")]
-    for name in CHECKED:
-        p = pull(good, name)
-        print(f"fake {name}: inside 1 sigma {np.mean(abs(p) < 1):.2f} (want 0.68), 2 sigma {np.mean(abs(p) < 2):.2f} (want 0.95), median pull {np.median(p):+.2f}")
+    for kind in ("fake", "white"):
+        good = table[table["state"].eq("converged") & table["kind"].eq(kind)]
+        for name in CHECKED if len(good) else []:
+            p = pull(good, name)
+            print(f"{kind} {name}: inside 1 sigma {np.mean(abs(p) < 1):.2f} (want 0.68), 2 sigma {np.mean(abs(p) < 2):.2f} (want 0.95), "
+                  f"median pull {np.median(p):+.2f}, n={len(p)}")
     real = table[table["state"].eq("converged") & table["kind"].eq("known")]
-    for name in ["period", "depth_ppm", "duration_hours", "planet_radius"]:
+    for name in ["period", "depth_ppm", "duration_hours", "planet_radius"] if len(real) else []:
         ratio = (real[f"{name}_value"] / real[f"{name}_truth"]).dropna()
         print(f"known {name}: fitted / catalogue median {ratio.median():.4f}, middle 68% {ratio.quantile(0.16):.4f} to {ratio.quantile(0.84):.4f}, n={len(ratio)}")
     return table
