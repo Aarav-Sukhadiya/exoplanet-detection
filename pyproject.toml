@@ -16,6 +16,7 @@ dependencies = [
     "pandas>=2.3.3",
     "scikit-learn>=1.10.0",
     "scipy>=1.18.1",
+    "torch==2.15.0",
     "transitleastsquares>=2.3.0",
     "wotan>=2.1.2",
     "xgboost>=3.4.1",
@@ -32,3 +33,6 @@ build-backend = "uv_build"
 dev = [
     "pytest>=9.2.0",
 ]
+
+[tool.pytest.ini_options]
+pythonpath = ["tests"]
