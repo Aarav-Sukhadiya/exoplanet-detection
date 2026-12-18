@@ -2,8 +2,11 @@ import argparse
 import json
 from pathlib import Path
 
+import pandas as pd
+
+from . import dataset
 from .clean import Rejected
-from .data import ROOT, download, load
+from .data import DATA, ROOT, download, load
 from .plots import diagnostic
 from .search import search
 
@@ -21,12 +24,31 @@ def analyse(path, threads=4, out=ROOT / "outputs"):
             "signals": [s.as_dict() for s in found], "strongest": best.as_dict() if best else None}
 
 
+def dataset_step(args):
+    if args.step == "build":
+        manifest, summary = dataset.build(args.stars)
+        print(json.dumps(summary["available_stars"]), f"conflicts: {summary['conflicting_stars']}")
+        print(manifest.drop_duplicates("tic").groupby(["label", "kind", "split"]).size().unstack(fill_value=0))
+        return
+    manifest = pd.read_csv(DATA / "manifest.csv")
+    if args.step == "download":
+        print(json.dumps(dataset.fetch(manifest), indent=2))
+        return
+    result = manifest.drop_duplicates("file").merge(dataset.check(manifest), on="file", suffixes=("", "_found"))
+    print(result.groupby(["label", "kind"])[["state", "match"]].value_counts().unstack(fill_value=0))
+
+
 def main():
     parser = argparse.ArgumentParser(prog="exodet")
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("search", help="search one 2-minute light curve for dips")
     run.add_argument("name", help="FITS path or MAST file name")
     run.add_argument("--threads", type=int, default=4)
+    data = commands.add_parser("dataset", help="build, download or check the labelled dataset")
+    data.add_argument("step", choices=["build", "download", "check"])
+    data.add_argument("--stars", type=int, default=200, help="stars per class")
     args = parser.parse_args()
+    if args.command == "dataset":
+        return dataset_step(args)
     path = Path(args.name)
     print(json.dumps(analyse(path if path.exists() else download(args.name), args.threads), indent=2))
