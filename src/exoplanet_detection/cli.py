@@ -45,6 +45,35 @@ def dataset_step(args):
     print(result.groupby(["label", "kind"])[["state", "match"]].value_counts().unstack(fill_value=0))
 
 
+def examples_step(args):
+    from . import examples
+
+    stars, rows = examples.run(pd.read_csv(DATA / "manifest.csv"))
+    print(stars.groupby(["label", "kind"])["state"].value_counts().unstack(fill_value=0))
+    print(rows.groupby(["label", "split"]).size().unstack(fill_value=0))
+
+
+def threshold_step(args):
+    from . import threshold
+
+    result = threshold.run(pd.read_csv(DATA / "stars.csv"))
+    print(result["state"].value_counts())
+
+
+def inject_step(args):
+    from . import inject
+
+    counts = {"planet": args.planets, "blend": args.blends, "eb": args.ebs}
+    rows = inject.run(pd.read_csv(DATA / "stars.csv"), pd.read_csv(DATA / "examples.csv"), counts)
+    print(rows["label"].value_counts())
+
+
+def train_step(args):
+    from . import train
+
+    train.run()
+
+
 def main():
     parser = argparse.ArgumentParser(prog="exodet")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -54,7 +83,17 @@ def main():
     data = commands.add_parser("dataset", help="build, download or check the labelled dataset")
     data.add_argument("step", choices=["build", "download", "check", "sheets"])
     data.add_argument("--stars", type=int, default=200, help="stars per class")
+    commands.add_parser("examples", help="search every star and measure its signals").set_defaults(step_of=examples_step)
+    commands.add_parser("threshold", help="count false alarms on upside-down quiet stars").set_defaults(step_of=threshold_step)
+    fake = commands.add_parser("inject", help="add fake signals to quiet training stars")
+    fake.add_argument("--planets", type=int, default=1200)
+    fake.add_argument("--blends", type=int, default=1200)
+    fake.add_argument("--ebs", type=int, default=400)
+    fake.set_defaults(step_of=inject_step)
+    commands.add_parser("train", help="train and compare the models on validation data").set_defaults(step_of=train_step)
     args = parser.parse_args()
+    if hasattr(args, "step_of"):
+        return args.step_of(args)
     if args.command == "dataset":
         return dataset_step(args)
     path = Path(args.name)

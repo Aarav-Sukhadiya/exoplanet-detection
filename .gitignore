@@ -7,3 +7,4 @@ dist/
 data/
 outputs/
 .pytest_cache/
+models/

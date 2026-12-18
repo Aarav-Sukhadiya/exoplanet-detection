@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 
 from exoplanet_detection.catalogs import label_toi, read_vizier, to_btjd
+from exoplanet_detection.data import aws_link
 from exoplanet_detection.dataset import MIX, assign_splits, find_conflicts, group_neighbours, match_period, pick_stars
 
 
@@ -74,3 +75,8 @@ def test_vizier_tables(tmp_path):
     got = read_vizier(path)
     assert list(got) == ["A_t1", "A_t2"]
     assert got["A_t1"]["Per"].iloc[0] == "2.5"
+
+
+def test_aws_link():
+    name = "tess2019331140908-s0019-0000000470381900-0164-s_lc.fits"
+    assert aws_link(name) == f"https://stpubdata.s3.amazonaws.com/tess/public/tid/s0019/0000/0004/7038/1900/{name}"

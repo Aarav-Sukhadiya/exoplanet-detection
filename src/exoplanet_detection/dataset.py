@@ -154,7 +154,7 @@ def match_period(found, known, tolerance=0.01):
     return "alias" if any(abs(found / (known * r) - 1) < tolerance for r in (0.5, 2, 1 / 3, 3)) else "no"
 
 
-def fetch(manifest, workers=6):
+def fetch(manifest, workers=16):
     failures = {}
     with ThreadPoolExecutor(workers) as pool:
         jobs = {pool.submit(download, name): name for name in manifest["file"].unique()}

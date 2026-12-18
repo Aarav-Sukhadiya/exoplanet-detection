@@ -2,6 +2,7 @@ import re
 import time as clock
 from dataclasses import dataclass, field
 from pathlib import Path
+from uuid import uuid4
 
 import numpy as np
 import requests
@@ -10,6 +11,7 @@ from astropy.io import fits
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "data"
 MAST = "https://mast.stsci.edu/api/v0.1/Download/file/?uri=mast:TESS/product/"
+AWS = "https://stpubdata.s3.amazonaws.com/tess/public/tid/"
 NAME = re.compile(r"tess\d+-s(\d{4})-(\d{16})-\d{4}-s_lc\.fits")
 
 
@@ -32,6 +34,12 @@ def parse_name(name):
     return int(match[2]), int(match[1])
 
 
+def aws_link(name):
+    tic, sector = parse_name(name)
+    digits = f"{tic:016d}"
+    return AWS + "/".join([f"s{sector:04d}", *(digits[k:k + 4] for k in range(0, 16, 4)), name])
+
+
 def is_valid_fits(path):
     try:
         with fits.open(path) as hdus:
@@ -46,11 +54,11 @@ def download(name, folder=DATA / "raw", tries=4):
     if path.exists():
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
-    part = path.with_suffix(".part")
+    part = path.with_suffix(f".{uuid4().hex}.part")
     error = None
     for attempt in range(tries):
         try:
-            reply = requests.get(MAST + name, timeout=(20, 60))
+            reply = requests.get(aws_link(name) if attempt % 2 == 0 else MAST + name, timeout=(20, 60))
             reply.raise_for_status()
             part.write_bytes(reply.content)
             if not is_valid_fits(part):
