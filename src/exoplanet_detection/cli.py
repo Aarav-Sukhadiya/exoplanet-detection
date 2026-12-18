@@ -74,6 +74,14 @@ def train_step(args):
     train.run()
 
 
+def classify_step(args):
+    from .classify import Classifier
+
+    path = Path(args.name)
+    curve = load(path if path.exists() else download(args.name))
+    print(json.dumps(Classifier().star(curve), indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser(prog="exodet")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -91,6 +99,9 @@ def main():
     fake.add_argument("--ebs", type=int, default=400)
     fake.set_defaults(step_of=inject_step)
     commands.add_parser("train", help="train and compare the models on validation data").set_defaults(step_of=train_step)
+    one = commands.add_parser("classify", help="search one star and label every signal")
+    one.add_argument("name", help="FITS path or MAST file name")
+    one.set_defaults(step_of=classify_step)
     args = parser.parse_args()
     if hasattr(args, "step_of"):
         return args.step_of(args)
