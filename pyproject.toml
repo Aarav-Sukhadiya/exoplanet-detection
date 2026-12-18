@@ -1,0 +1,32 @@
+[project]
+name = "exoplanet-detection"
+version = "0.1.0"
+description = "Find and classify transit signals in noisy TESS light curves"
+readme = "README.md"
+authors = [
+    { name = "Aarav-Sukhadiya", email = "aaravsukhadiya6@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "astropy>=8.0.3",
+    "astroquery>=0.4.12",
+    "lightkurve>=2.6.0",
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.5",
+    "pandas>=2.3.3",
+    "scipy>=1.18.1",
+    "transitleastsquares>=2.3.0",
+    "wotan>=2.1.2",
+]
+
+[project.scripts]
+exodet = "exoplanet_detection.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.11.21,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
