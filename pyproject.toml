@@ -3,6 +3,8 @@ name = "exoplanet-detection"
 version = "0.1.0"
 description = "Find and classify transit signals in noisy TESS light curves"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "Aarav-Sukhadiya", email = "aaravsukhadiya6@gmail.com" }
 ]

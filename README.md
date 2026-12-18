@@ -19,7 +19,17 @@ uv run exodet fit <file>         # also measure planet candidates: size, period,
 
 `<file>` is a FITS path or a MAST file name such as `tess2019058134432-s0009-0000000036734222-0139-s_lc.fits`. Each star ends as `signal`, `no significant signal` or `failed` with a reason.
 
-The trained models and the light curves are not in this repo.
+`classify` and `fit` need the trained models, which are attached to the [v0.1.0 release](https://github.com/Aarav-Sukhadiya/exoplanet-detection/releases/tag/v0.1.0):
+
+```bash
+mkdir -p models
+cd models
+for f in baseline.json network.pt plan.json; do
+  curl -LO https://github.com/Aarav-Sukhadiya/exoplanet-detection/releases/download/v0.1.0/$f
+done
+```
+
+Light curves are downloaded when you give a MAST file name.
 
 ## Rebuild everything
 
@@ -60,3 +70,7 @@ uv run exodet train
 - [ ] Milestone 7: planet parameters with uncertainties (works; 1 sigma error bars are still slightly too small)
 - [ ] Milestone 8: full sector
 - [ ] Milestone 9: dashboard, report and the one-time test score
+
+## Licence
+
+MIT
